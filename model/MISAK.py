@@ -6,14 +6,43 @@ import random
 import numpy as np
 import scipy.io as sio
 from metrics.misi import MISI
-# from accelerate import Accelerator
+from model.utils import set_seed
+try:
+    from torch.func import vmap, jacrev  # torch >= 2.0
+except ImportError:
+    from functorch import vmap, jacrev  # torch 1.13 (icebeem env)
+
+
+def _batch_jacobian(g, x):
+    """Per-sample Jacobians dg/dx of an encoder g, shape (N, out_dim, in_dim), detached.
+    Same values as looping torch.autograd.functional.jacobian over samples."""
+    x = x.detach()
+    try:
+        J = vmap(jacrev(lambda xi: g(xi.unsqueeze(0)).squeeze(0)))(x)
+    except Exception:
+        # fallback: original per-sample loop
+        J = torch.stack([torch.autograd.functional.jacobian(g, x[i:i+1]).squeeze(2).squeeze(0) for i in range(x.size(0))])
+    return J.detach()
+
+
+def _batch_JD(J, compute_JD):
+    """Batched version of compute_JD over (N, cc, rr) Jacobians; returns (N,) log-determinant terms."""
+    cc, rr = J.shape[-2:]
+    if cc == rr:
+        return torch.linalg.slogdet(J)[1]
+    try:
+        D = torch.linalg.eigvalsh(J @ J.transpose(-1, -2))[..., -min(cc, rr):]
+    except Exception:
+        # ill-conditioned: fall back to the per-sample path (with its svd_lowrank fallback)
+        return torch.stack([compute_JD(j) for j in J])
+    return torch.sum(torch.log(torch.abs(torch.sqrt(D))), dim=-1)
 
 class MISA(nn.Module):
-    def __init__(self, weights=list(), index=None, subspace=list(), beta=0.5, eta=1, lam=1, input_dim=list(), output_dim=list(), bias=False, seed=0, device='cpu', model=None, latent_dim=15):
+    def __init__(self, weights=list(), index=None, subspace=list(), beta=0.5, eta=1, lam=1, input_dim=list(), output_dim=list(), bias=False, seed=0, device='cpu', model=None, latent_dim=15, method='iva'):
         # Read identity matrix from columns to rows, ie source = columns and subspace = rows
         super(MISA, self).__init__()
         self.seed = seed
-        self.set_seed()
+        set_seed(self.seed)
         # Set arguments/filters
         assert torch.all(torch.gt(eta, (2-torch.sum(torch.cat(subspace[index], axis=1), axis=1))/2)).item(), "All eta parameters should be lagerer than (2-d)/2."
         assert torch.all(torch.gt(beta, torch.zeros_like(beta))).item(), "All beta parameters should be positive"  # Boolean operations in torch
@@ -31,8 +60,8 @@ class MISA(nn.Module):
         self.input_model = model
         self.n_modality = index.stop
         self.latent_dim = latent_dim
+        self.method = method
         if self.input_model:
-            # self.input_dim = self.input_model.output_dim # TODO revisit: How to obtain iVAE output_dim
             if weights != []:
                 self.input_dim = [weights[i].shape[1] for i in range(len(weights))]
                 self.output_dim = [weights[i].shape[0] for i in range(len(weights))]
@@ -62,30 +91,22 @@ class MISA(nn.Module):
                 with torch.no_grad():
                     self.net[m].weight.copy_(torch.from_numpy(weights[m])) 
 
-    def set_seed(self, seed_torch = True):
-        if self.seed is None:
-            self.seed = np.random.choice(2 ** 32)
-        random.seed(self.seed)
-        np.random.seed(self.seed)
-        if seed_torch:
-            torch.manual_seed(self.seed)
-            torch.cuda.manual_seed_all(self.seed)
-            torch.cuda.manual_seed(self.seed)
-            torch.backends.cudnn.benchmark = False
-            torch.backends.cudnn.deterministic = True
-
     def forward(self, x):
-        if self.input_model is None:
+        if self.method == "iva":
             # IVA
             self.output = [l(x[i]) if isinstance(l, nn.Linear) else None for i, l in enumerate(self.net)]
-        else:
+        elif self.method == "deepiva":
             # iVAE
             z = []
             for m in range(self.n_modality):
                 encoder_params = self.input_model[m].encoder_params(x[0][:,:,m], x[1]) #x[0]: input data, x[1]: auxiliary information
                 # z.append(self.input_model[m].encoder_dist.sample(*encoder_params))
-                z.append(encoder_params[0]) # mean
+                z.append(encoder_params[0]) # mean, batch size x latent_dim
             self.output = z
+        elif self.method == "imvae":
+            # iMVAE
+            encoder_params = self.input_model.encoder_params([x[0][:,:,m] for m in range(self.n_modality)], x[1]) #x[0]: input data, x[1]: auxiliary information
+            self.output = encoder_params[0] # mean, batch size x latent_dim
 
     def loss(self, x=None, approximate_jacobian=False, scale_control=True):
         JE = 0
@@ -103,7 +124,21 @@ class MISA(nn.Module):
                 if ix.start < ix.stop:
                     y_sub[:, ix] = self.output[m][:,self.subspace[m][kk, :] == 1]
                 tot = tot + self.d_k[m][kk].int()
+            y_sub = y_sub - torch.mean(y_sub, dim=0, keepdim=True)
             yyT = y_sub.T @ y_sub
+            try:
+                yyT_inv = torch.linalg.inv(yyT)
+                is_singular = False
+            except RuntimeError:
+                is_singular = True
+                print("yyT matrix is ill-conditioned.")
+                print(f"yyT: {yyT}")
+                print(f"yyT condition number: {torch.linalg.cond(yyT)}")
+                # np.save("y_sub.npy", y_sub.cpu().numpy())
+                # return {"y_sub": y_sub.detach().cpu().numpy(), 
+                #         "yyT": yyT.detach().cpu().numpy(),
+                #         "weights": [self.input_model[m].f.fc[0].weight for m in range(self.n_modality)],
+                #         "bias": [self.input_model[m].f.fc[0].bias for m in range(self.n_modality)]} # "model": self.input_model -> ModuleNotFoundError: No module named 'model'
             if scale_control:
                 g_k = torch.pow(torch.diag(yyT), -.5)
                 g2_k = torch.pow(torch.diag(yyT), -1)
@@ -114,6 +149,17 @@ class MISA(nn.Module):
                 z_k = torch.sum(ybar_sub * A, axis=1)
                 z_k_beta = torch.pow(z_k, self.beta[kk])
                 JE = JE + self.lam[kk] * torch.mean(z_k_beta)
+                if torch.isnan(JE):
+                    print("yyT matrix is ill-conditioned. JE is NaN.")
+                    print(f"z_k: {z_k}")
+                    print(f"z_k_beta: {z_k_beta}")
+                    print(f"yyTInv: {yyTInv}")
+                    print(f"yyT: {yyT}")
+                    print(f"yyT condition number: {torch.linalg.cond(yyT)}")
+                    # return {"y_sub": y_sub.detach().cpu().numpy(),
+                    #         "yyT": yyT.detach().cpu().numpy(),
+                    #         "weights": [self.input_model[m].f.fc[0].weight for m in range(self.n_modality)],
+                    #         "bias": [self.input_model[m].f.fc[0].bias for m in range(self.n_modality)]}
                 if self.eta[kk] != 1:
                     JF = JF + (1-self.eta[kk]) * torch.mean(torch.log(z_k))
                 JC = JC + torch.sum(torch.log(torch.linalg.eigvalsh(g_k[:, None] * (yyT * g_k[None, :]))))
@@ -145,15 +191,12 @@ class MISA(nn.Module):
                 try:
                     D = torch.linalg.eigvalsh(jacobian_sq)[-ind:] # take the largest ind eigenvalues
                 except:
-                    print("Exception: Jacobian matrix is ill-conditioned.")
+                    print("Jacobian matrix is ill-conditioned.")
                     print(f"Jacobian matrix size: {jacobian_sq.size()}")
                     print(f"Jacobian matrix: {jacobian_sq}")
                     _, S, _ = torch.svd_lowrank(jacobian_sq, q=ind)
                     D = torch.flip(S, [0])
                     print(f"Jacobian eigenvalues: {D}")
-                    # add random noise to avoid ill-conditioned matrix
-                    # noise = torch.normal(0, 0.1, size = jacobian_sq.size())
-                    # D = torch.linalg.eigvalsh(jacobian_sq + noise)[-ind:]
                 jd = torch.sum(torch.log(torch.abs(torch.sqrt(D))))
             return jd
 
@@ -161,37 +204,43 @@ class MISA(nn.Module):
             if self.net is not None:
                 net_fc = self.net[m]
                 jacobian = [net_fc.weight]
-            else:
-                # Jacobian of encoder weights
-                # print(f"condition number M{m} L0:{torch.linalg.cond(self.input_model[m].g.fc[0].weight)} L1:{torch.linalg.cond(self.input_model[m].g.fc[1].weight)}")
-                # Add a sample dimension to the input data because the forward function in g requires the sample dimension
-                jacobian = [torch.autograd.functional.jacobian(self.input_model[m].g, torch.unsqueeze(x[0][i,:,m], 0) ) for i in range(x[0].size()[0])] #x[0]: input data, x[1]: auxiliary information
+            elif self.method in ("deepiva", "imvae"):
+                # Per-sample Jacobian of the encoder, vectorized; detached like the former per-sample
+                # torch.autograd.functional.jacobian loop, so JD carries no gradient into the encoder
+                g = self.input_model[m].g if self.method == "deepiva" else self.input_model.g[m]
+                jacobian = _batch_jacobian(g, x[0][:,:,m]) # x[0]: input data, x[1]: auxiliary information
                 if approximate_jacobian:
-                    jacobian = [torch.mean(torch.stack(jacobian), dim = 0)]
-            
+                    jacobian = [torch.mean(jacobian, dim = 0)]
+                else:
+                    JD = JD - torch.mean(_batch_JD(jacobian, compute_JD))
+                    continue
+
             jd = []
             for j in jacobian:
                 jd.append(compute_JD(j))
             JD = JD - torch.mean(torch.stack(jd))
             
         J = JE + JF + JC + JD + fc
-        # print(f"J: {J:.3f}, JE: {JE:.3f}, JF: {JF:.3f}, JC: {JC:.3f}, JD: {JD:.3f}, fc: {fc:.3f}")
+        if torch.isnan(J):
+            print(f"J: {J:.3f}, JE: {JE:.3f}, JF: {JF:.3f}, JC: {JC:.3f}, JD: {JD:.3f}, fc: {fc:.3f}")
         # wandb.log({'J': J, 'JE': JE, 'JF': JF, 'JC': JC, 'JD': JD, 'fc': fc})
         return J
 
-    def train_me(self, train_data, n_iter, learning_rate, A=None, scale_control=True):
-        if self.input_model is None:
+    def train(self, train_data, n_iter, learning_rate, adam_betas, A=None, scale_control=True):
+        if self.method == "iva":
             params = self.parameters()
-        else:
+        elif self.method == "deepiva":
             params = []
             for m in range(self.n_modality):
                 params += list(self.input_model[m].parameters()) # remove rows corresponding to u, also look into requires_grad
-
+        elif self.method == "imvae":
+            params = self.input_model.parameters()
+        
         # accelerator = Accelerator()
         # device = accelerator.device
 
-        optimizer = torch.optim.Adam(params, lr = learning_rate)
-        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=20, verbose=True)
+        optimizer = torch.optim.Adam(params, lr=learning_rate, betas=adam_betas)
+        scheduler = torch.optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=20)
         # model, optimizer, train_data = accelerator.prepare(model, optimizer, train_data)
 
         training_loss = []
@@ -204,9 +253,8 @@ class MISA(nn.Module):
         for it in range(n_iter):
             batch_loss = []
             for i, data in enumerate(train_data):
-                # print("data shape", data[0].shape)
                 # if the number of samples in one batch is less than the number of sources or modalities, skip this batch
-                if data[0].shape[0] <= max(self.latent_dim, self.n_modality)*2:
+                if data[0].shape[0] <= max(self.latent_dim, self.n_modality):
                     continue
                 data = [d.to(self.device) for d in data]
                 optimizer.zero_grad()

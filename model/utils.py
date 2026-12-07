@@ -1,5 +1,9 @@
+import torch
+import random
+import numpy as np
+
 class EarlyStopper:
-    def __init__(self, patience=10, threshold=1e-2, min_delta=1e-3):
+    def __init__(self, patience=50, threshold=1e-2, min_delta=1e-3):
         self.patience = patience
         self.threshold = threshold
         self.min_delta = min_delta
@@ -17,3 +21,15 @@ class EarlyStopper:
             if self.counter >= self.patience:
                 return True
         return False
+
+def set_seed(seed, seed_torch = True):
+    if seed is None:
+        seed = np.random.choice(2 ** 32)
+    random.seed(int(seed))
+    np.random.seed(seed)
+    if seed_torch:
+        torch.manual_seed(seed)
+        torch.cuda.manual_seed(seed)
+        torch.cuda.manual_seed_all(seed)
+        torch.backends.cudnn.benchmark = False
+        torch.backends.cudnn.deterministic = True

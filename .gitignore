@@ -152,6 +152,7 @@ dmypy.json
 *.pt
 *.npy
 *.zip
+mnist_data/*
 
 # wandb
 *.json

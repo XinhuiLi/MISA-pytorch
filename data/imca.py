@@ -10,7 +10,7 @@ from .utils import to_one_hot
 class ConditionalDataset(Dataset):
     """
     a Dataset object holding a tuple (x,y): observed and auxiliary variable
-    used in `models.ivae.ivae_wrapper.IVAE_wrapper()`
+    used in `models.ivae.ivae_wrapper.iVAE_wrapper()`
     """
 
     def __init__(self, X, Y, device='cpu', S=None, latent_dim=None):
@@ -248,7 +248,7 @@ def gen_nonstationary_data(Ncomp, Nlayer, Nsegment, NsegmentObs, source='Laplace
 
 
 def gen_IMCA_data(Ncomp, Nlayer, Nsegment, NsegmentObs, BaseCovariance, NonLin='leaky', negSlope=.2,
-                  Niter4condThresh=1e4, seed=1, varyMean=False):
+                  Niter4condThresh=1e4, seed=1, vary_mean=False):
     """
     generate data from an IMCA model where latent sources follow a
     MoG distribution conditional on each segment
@@ -281,7 +281,7 @@ def gen_IMCA_data(Ncomp, Nlayer, Nsegment, NsegmentObs, BaseCovariance, NonLin='
     # generate segment variance for latent variables
     modMat = np.random.uniform(0.01, 3, (Ncomp, Nsegment)) ** 2  # this is to make consistent with TCL experiments !
 
-    if varyMean:
+    if vary_mean:
         meanMat = np.random.uniform(-3, 3, (Ncomp, Nsegment))
     else:
         meanMat = np.zeros((Ncomp, Nsegment))
@@ -321,7 +321,7 @@ def gen_IMCA_data(Ncomp, Nlayer, Nsegment, NsegmentObs, BaseCovariance, NonLin='
 
 
 def gen_TCL_data_ortho(Ncomp, Nlayer, Nsegment, NsegmentObs, source='Laplace', NonLin='leaky', negSlope=.2,
-                       varyMean=False, Niter4condThresh=1e4, seed=1):
+                       vary_mean=False, Niter4condThresh=1e4, seed=1):
     """
     generate multivariate data based on the non-stationary non-linear ICA model of Hyvarinen & Morioka (2016)
 
@@ -364,8 +364,7 @@ def gen_TCL_data_ortho(Ncomp, Nlayer, Nsegment, NsegmentObs, source='Laplace', N
     # get modulation parameters
     modMat = np.random.uniform(0.01, 3, (Ncomp, Nsegment))
 
-    # meanMat = np.random.uniform(0, 5, (Ncomp, Nsegment))
-    if varyMean:
+    if vary_mean:
         meanMat = np.random.uniform(-3, 3, (Ncomp, Nsegment))
     else:
         meanMat = np.zeros((Ncomp, Nsegment))
@@ -399,39 +398,34 @@ def gen_TCL_data_ortho(Ncomp, Nlayer, Nsegment, NsegmentObs, source='Laplace', N
     return {'source': dat, 'obs': mixedDat, 'labels': labels, 'mixing': mixingList, 'var': modMat}
 
 
-def gen_diva_data(Ncomp=10, Nlayer=2, Nsegment=20, NsegmentObs=200, Nmodality=2, source='Gaussian', seed=1):
-    # Ncomp=10
-    # Nlayer=2
-    # Nsegment=20
-    # NsegmentObs=200
-    # Nmodality=2
-    # source='Gaussian'
+def gen_diva_data(Ncomp=10, Nlayer=2, Nsegment=20, NsegmentObs=200, Nmodality=2, seed=1):
+
     NonLin='leaky'
     negSlope=.2
-    # varyMean=False
-    # Niter4condThresh=1e4
 
     np.random.seed(seed)
     # check input is correct
-    assert NonLin in ['leaky', 'sigmoid']
+    assert NonLin in ['leaky', 'sigmoid', 'none'] # 'none' means no nonlinearity, just linear mixing
 
-    # generate non-stationary data
+    # generate data
     Nobs = NsegmentObs * Nsegment  # total number of observations
     labels = np.zeros(Nobs)  # labels for each observation (populate below)
     data_list = []
     mixingList = []
 
-    correlation = np.diag(np.random.uniform(0.6, 0.8, Ncomp))
+    correlation = np.diag(np.random.uniform(0.6, 0.8, Ncomp)) # make sure correlations are different across sources
+    # np.arange(0.6, 0.8, 0.2/Ncomp)
+    # correlation = np.diag(np.random.uniform(0.3, 0.5, Ncomp))
 
     for i in range(Nsegment):
         ic = i % Ncomp
-        # generate Multivariate Gaussian data per segment
+        # generate multivariate Gaussian data per segment
         var1 = np.diag(np.random.uniform(0.2, 4, Ncomp))
         var2 = np.diag(np.random.uniform(0.2, 4, Ncomp))
-        # TODO explain this step in paper
+        # increase SNR
         var1[ic, ic] = 8
         var2[ic, ic] = 8
-        crosscov = correlation*np.sqrt(var1*var2)
+        crosscov = correlation * np.sqrt(var1 * var2)
         cov = np.hstack([np.vstack([var1, crosscov]), np.vstack([crosscov, var2])])
 
         # TODO update code in a more general case of M modalities
@@ -453,7 +447,7 @@ def gen_diva_data(Ncomp=10, Nlayer=2, Nsegment=20, NsegmentObs=200, Nmodality=2,
 
     dat = np.concatenate(data_list, axis=0)
 
-    mixedDat = np.copy(dat) # 4000 x 10 x 2
+    mixedDat = np.copy(dat) # number of total samples x number of sources x number of modalities
     for m in range(Nmodality):
         for l in range(Nlayer - 1):
             # generate causal matrix first:
@@ -470,22 +464,22 @@ def gen_diva_data(Ncomp=10, Nlayer=2, Nsegment=20, NsegmentObs=200, Nmodality=2,
     return {'source': dat, 'obs': mixedDat, 'labels': labels, 'mixing': mixingList}
 
 
-def generate_synthetic_data(data_dim, data_segments, n_obs_seg, n_layer, simulationMethod='TCL', seed=1,
-                            one_hot_labels=False, varyMean=False):
+def generate_synthetic_data(data_dim, data_segments, n_obs_seg, n_layer, simulation_method='TCL', seed=1,
+                            one_hot_labels=False, vary_mean=False):
     np.random.seed(seed)
-    if simulationMethod.lower() == 'tcl':
+    if simulation_method.lower() == 'tcl':
         dat_all = gen_TCL_data_ortho(Ncomp=data_dim, Nsegment=data_segments, Nlayer=n_layer, NsegmentObs=n_obs_seg,
-                                     source='Gaussian', NonLin='leaky', negSlope=.2, seed=seed, varyMean=varyMean)
-    elif simulationMethod.lower() == 'imca':
+                                     source='Gaussian', NonLin='leaky', negSlope=.2, seed=seed, vary_mean=vary_mean)
+    elif simulation_method.lower() == 'imca':
         baseEvals = np.random.rand(data_dim)
         baseEvals /= ((1. / data_dim) * baseEvals.sum())
         baseCov = random_correlation.rvs(baseEvals)
         dat_all = gen_IMCA_data(Ncomp=data_dim, Nsegment=data_segments, Nlayer=n_layer, NsegmentObs=n_obs_seg,
                                 NonLin='leaky', negSlope=.2, BaseCovariance=baseCov, seed=seed)
-    elif simulationMethod.lower() == 'diva':
+    elif simulation_method.lower() == 'diva':
         dat_all = gen_diva_data(Ncomp=data_dim, Nsegment=data_segments, Nlayer=n_layer, NsegmentObs=n_obs_seg, seed=seed)
     else:
-        raise ValueError('invalid simulation method: {}'.format(simulationMethod))
+        raise ValueError('invalid simulation method: {}'.format(simulation_method))
     x = dat_all['obs']
     if one_hot_labels:
         y = to_one_hot(dat_all['labels'])[0]

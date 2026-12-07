@@ -3,33 +3,44 @@ subspace: "iva"
 method: "diva"
 experiment: "img" # "sim" or "img"
 
-n_epoch: 200
+n_epoch: 1
 
 # data
 n_modality: 2
-latent_dim: 15
-n_layer: 2
-n_segment: 16
+latent_dim: 10
+n_layer: 4
+n_segment: 22
 n_obs_per_seg: 200
-data_seed: 1
+seed: 0
 
 # model
-init_method: "mgpca" # "ivae"/"mvica"/"mgpca"/others(random initialization)
+init: 
+  method: "random" # "ivae"/"mvica"/"mgpca"/"random"
+  mgpca_segnorm: False
 
 misa:
+  n_run: 1
   eta: [1]
   beta: [0.5]
   lam: [1]
   fix_var: False
-  lr: 0.001
+  run_segment: True
+  scale_control: True
+  lr_init: 1e-04
+  lr_target: 3e-05
+  lr_decay: 25
+  lr_schedule: dynamic  # 'dynamic' (decay lr_init -> lr_target every lr_decay epochs) or 'fixed' (lr_init throughout)
   batch_size: 2907
-  n_run: 1
-  
+  adam_betas: [0.98495, 0.75]
+
 ivae:
   lr: 0.01
   batch_size: 2907
   max_iter_per_epoch: 10
   hidden_dim: []
+  activation: "none" # "none" (linear) / "lrelu" / "xtanh"
+  residual: False # affine skip path + nonlinear branch with zero-initialised output
+  warm_start: "" # linear iVAE checkpoint for the skip paths; "{m}" = modality index (1-based); requires residual
 
 icebeem:
   lr_flow: 0.00001

@@ -3,17 +3,18 @@ import torch
 import numpy as np
 from model.MISAK import MISA
 
-def MISA_wrapper_(data_loader, epochs=10, lr=0.01, A=None, device='cpu', ckpt_file='misa.pt', test=False, test_data_loader=None, model_MISA=None, scale_control=True):
+def deepmisa_wrapper(data_loader, n_iter=10, lr=0.01, adam_betas=(0.9,0.999), A=None, device='cpu', ckpt_file='misa.pt', test=False, test_data_loader=None, model_MISA=None, scale_control=True):
     
     model_MISA.to(device=device)
     res_dict = {}
-    
+
     if not test:
-        training_loss, training_MISI, optimizer = model_MISA.train_me(train_data=data_loader, 
-                                                                      n_iter=epochs, 
-                                                                      learning_rate=lr, 
-                                                                      A=A, 
-                                                                      scale_control=scale_control)
+        training_loss, training_MISI, optimizer = model_MISA.train(train_data=data_loader, 
+                                                                    n_iter=n_iter, 
+                                                                    learning_rate=lr, 
+                                                                    adam_betas=adam_betas,
+                                                                    A=A, 
+                                                                    scale_control=scale_control)
         training_loss_avg = np.mean([batch.detach().cpu().numpy() for batch in training_loss[-1]])
         # print('MISA \tloss: {}'.format(training_loss_avg))
         training_output = model_MISA.output
@@ -78,7 +79,7 @@ def MISA_wrapper(data_loader, index, subspace, eta, beta, lam, input_dim, output
     final_MISI = []
     
     if not test:
-        training_loss, training_MISI, optimizer = model_MISA.train_me(data_loader, epochs, lr, A)
+        training_loss, training_MISI, optimizer = model_MISA.train(data_loader, epochs, lr, A)
         if len(training_MISI) > 0:
             final_MISI = training_MISI[-1]
         

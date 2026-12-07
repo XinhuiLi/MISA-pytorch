@@ -71,7 +71,6 @@ def MMSE(Y,Yh,u,S=None):
     for m in range(n_modality):
         mse_pm_mean[m], mcc_pm_mean[m], Rr_pm_mean_sorted[m], rind_sorted_pm_mean[m], cind_sorted_pm_mean[m] = myMSE(Rr_pm_mean[m])
     
-    
     ind = np.argmin(mse_pm_mean)
     r = rind_sorted_pm_mean[ind].astype(int)
     c = cind_sorted_pm_mean[ind].astype(int)

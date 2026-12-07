@@ -1,0 +1,48 @@
+dataset: "diva"
+subspace: "iva"
+method: "diva"
+experiment: "sim-img"
+n_epoch: 200
+
+# data
+n_modality: 2
+latent_dim: 10
+n_layer: 2
+n_segment: 22
+n_obs_per_seg: 130
+seed: 0
+
+# model
+init: 
+  method: "random" # "permica"/"ivae"/"mvica"/"mgpca"/others(random initialization)
+  mgpca_segnorm: True
+
+# Gaussian eta: 1; beta: 1; lam: 0.5
+# Laplace eta: 1; beta: 0.5; lam: 1
+misa:
+  n_run: 1
+  eta: [1]
+  beta: [0.5]
+  lam: [1]
+  fix_var: False
+  run_segment: True
+  scale_control: True
+  lr_init: 0
+  lr_target: 0
+  lr_decay: 0
+  lr_schedule: dynamic # 'dynamic' (decay lr_init -> lr_target every lr_decay epochs) or 'fixed' (lr_init throughout)
+  batch_size: 64
+  adam_betas: [0, 0]
+
+ivae:
+  lr: 0.01
+  batch_size: 64
+  max_iter_per_epoch: 10
+  hidden_dim: []
+  activation: "lrelu" # encoder/decoder MLP activation ("none" = linear, as in v6); --ivae_activation overrides
+
+icebeem:
+  lr_flow: 0.00001
+  lr_ebm: 0.0003
+  n_layer_flow: 5
+  ebm_hidden_size: 16

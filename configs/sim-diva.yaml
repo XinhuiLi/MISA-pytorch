@@ -2,7 +2,6 @@ dataset: "diva"
 subspace: "iva"
 method: "diva"
 experiment: "sim"
-
 n_epoch: 200
 
 # data
@@ -11,20 +10,28 @@ latent_dim: 5
 n_layer: 4
 n_segment: 14
 n_obs_per_seg: 200
-data_seed: 1
+seed: 1
 
 # model
-init_method: "mgpca" # "ivae"/"mvica"/"mgpca"/others(random initialization)
+init: 
+  method: "random" # "ivae"/"mvica"/"mgpca"/"random"(random initialization)
+  mgpca_segnorm: True
 
 misa:
+  n_run: 1
   eta: [1]
   beta: [0.5]
   lam: [1]
   fix_var: False
-  lr: 0.001
+  run_segment: True
+  scale_control: True
+  lr_init: 1.5e-4
+  lr_target: 0.0
+  lr_decay: 20
+  lr_schedule: dynamic  # 'dynamic' (decay lr_init -> lr_target every lr_decay epochs) or 'fixed' (lr_init throughout)
   batch_size: 200
-  n_run: 1
-  
+  adam_betas: [0.9, 0.999]
+
 ivae:
   lr: 0.01
   batch_size: 140

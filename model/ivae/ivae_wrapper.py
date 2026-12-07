@@ -8,8 +8,8 @@ from .ivae_core import iVAE
 from model.utils import EarlyStopper
 # from accelerate import Accelerator
 
-def IVAE_wrapper(data_loader, batch_size=256, max_iter=7e4, n_layer=3, lr=1e-3, seed=0, 
-                 cuda=True, ckpt_file='ivae.pt', test=False, model=None, data_loader_valid=None):
+def iVAE_wrapper(data_loader, batch_size=256, max_iter=7e4, n_layer=3, lr=1e-3, seed=0, cuda=True, 
+                 ckpt_file='ivae.pt', test=False, model=None, data_loader_valid=None, method='ivae', n_modality=2):
     " args are the arguments from the main.py file"
     torch.manual_seed(seed)
     np.random.seed(seed)
@@ -22,7 +22,7 @@ def IVAE_wrapper(data_loader, batch_size=256, max_iter=7e4, n_layer=3, lr=1e-3, 
     if not test:
         # define optimizer and scheduler
         optimizer = optim.Adam(model.parameters(), lr=lr)
-        scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=20, verbose=True)
+        scheduler = optim.lr_scheduler.ReduceLROnPlateau(optimizer, factor=0.1, patience=20)
         
         # model, optimizer, data_loader = accelerator.prepare(model, optimizer, data_loader)
         
@@ -59,16 +59,30 @@ def IVAE_wrapper(data_loader, batch_size=256, max_iter=7e4, n_layer=3, lr=1e-3, 
     else:
         model_params = torch.load(ckpt_file, map_location=device, weights_only=False)
         prefix = '' #'_orig_mod.' # set prefix to '_orig_mod.' when loading the model trained with torch.compile()
-        with torch.no_grad():
-            for l in range(n_layer):
-                model.logl.fc[l].weight.copy_(model_params[f'{prefix}logl.fc.{l}.weight'])
-                model.logl.fc[l].bias.copy_(model_params[f'{prefix}logl.fc.{l}.bias'])
-                model.f.fc[l].weight.copy_(model_params[f'{prefix}f.fc.{l}.weight'])
-                model.f.fc[l].bias.copy_(model_params[f'{prefix}f.fc.{l}.bias'])
-                model.g.fc[l].weight.copy_(model_params[f'{prefix}g.fc.{l}.weight'])
-                model.g.fc[l].bias.copy_(model_params[f'{prefix}g.fc.{l}.bias'])
-                model.logv.fc[l].weight.copy_(model_params[f'{prefix}logv.fc.{l}.weight'])
-                model.logv.fc[l].bias.copy_(model_params[f'{prefix}logv.fc.{l}.bias'])
+        if method == "ivae":
+            with torch.no_grad():
+                for l in range(n_layer):
+                    model.logl.fc[l].weight.copy_(model_params[f'{prefix}logl.fc.{l}.weight'])
+                    model.logl.fc[l].bias.copy_(model_params[f'{prefix}logl.fc.{l}.bias'])
+                    model.f.fc[l].weight.copy_(model_params[f'{prefix}f.fc.{l}.weight'])
+                    model.f.fc[l].bias.copy_(model_params[f'{prefix}f.fc.{l}.bias'])
+                    model.g.fc[l].weight.copy_(model_params[f'{prefix}g.fc.{l}.weight'])
+                    model.g.fc[l].bias.copy_(model_params[f'{prefix}g.fc.{l}.bias'])
+                    model.logv.fc[l].weight.copy_(model_params[f'{prefix}logv.fc.{l}.weight'])
+                    model.logv.fc[l].bias.copy_(model_params[f'{prefix}logv.fc.{l}.bias'])
+        elif method == "imvae":
+            with torch.no_grad():
+                for m in range(n_modality):
+                    for l in range(n_layer):
+                        model.logl[m].fc[l].weight.copy_(model_params[f'{prefix}logl.{m}.fc.{l}.weight'])
+                        model.logl[m].fc[l].bias.copy_(model_params[f'{prefix}logl.{m}.fc.{l}.bias'])
+                        model.f[m].fc[l].weight.copy_(model_params[f'{prefix}f.{m}.fc.{l}.weight'])
+                        model.f[m].fc[l].bias.copy_(model_params[f'{prefix}f.{m}.fc.{l}.bias'])
+                        model.g[m].fc[l].weight.copy_(model_params[f'{prefix}g.{m}.fc.{l}.weight'])
+                        model.g[m].fc[l].bias.copy_(model_params[f'{prefix}g.{m}.fc.{l}.bias'])
+                        model.logv[m].fc[l].weight.copy_(model_params[f'{prefix}logv.{m}.fc.{l}.weight'])
+                        model.logv[m].fc[l].bias.copy_(model_params[f'{prefix}logv.{m}.fc.{l}.bias'])
+
         elbo_test = 0
         for _, (x, u) in enumerate(data_loader):
             x, u = x.to(device), u.to(device)
@@ -81,20 +95,21 @@ def IVAE_wrapper(data_loader, batch_size=256, max_iter=7e4, n_layer=3, lr=1e-3, 
     return model, loss
 
 
-def IVAE_init_wrapper(X, U, S, model, batch_size=256, mi_ivae=1000, cuda=True):
+def iVAE_init_wrapper(X, U, S, model, batch_size=256, mi_ivae=1000, cuda=True):
 
     # load data
     device = torch.device('cuda') if torch.cuda.is_available() else torch.device('cpu')
     dset = ConditionalDataset(X=X.astype(np.float32), Y=U.astype(np.float32), S=S.astype(np.float32), device=device)
-    loader_params = {'num_workers': 1, 'pin_memory': True} if cuda else {}
+    loader_params = {}  # dset already lives on `device`; forked workers and pinning fail on CUDA tensors
     data_loader = DataLoader(dset, shuffle=False, batch_size=batch_size, **loader_params)
 
     loss = torch.nn.MSELoss()
-    
+    l = np.zeros((2, mi_ivae))
+
     # train encoder to approximate initial sources
     norm_const_s = np.max(np.abs(S))
     optimizer_s = optim.Adam(model.parameters(), lr=1e-3)
-    scheduler_s = optim.lr_scheduler.ReduceLROnPlateau(optimizer_s, factor=0.1, patience=20, verbose=True)
+    scheduler_s = optim.lr_scheduler.ReduceLROnPlateau(optimizer_s, factor=0.1, patience=20)
     early_stopper = EarlyStopper()
 
     model.train()
@@ -109,6 +124,7 @@ def IVAE_init_wrapper(X, U, S, model, batch_size=256, mi_ivae=1000, cuda=True):
             optimizer_s.step()
             loss_total += loss_batch.item()
         loss_total /= len(data_loader)
+        l[0, it] = loss_total
         scheduler_s.step(loss_total)
         if it % 50 == 0:
             print(f'iVAE initialization - source reconstruction - iteration {it}; training loss: {loss_total:.3f}')
@@ -118,8 +134,8 @@ def IVAE_init_wrapper(X, U, S, model, batch_size=256, mi_ivae=1000, cuda=True):
     
     # train decoder to approximate data
     norm_const_x = np.max(np.abs(X))
-    optimizer_x = optim.Adam(model.parameters(), lr=1e-3) #set weight_decay=1e-4 to avoid ill-conditioned weights
-    scheduler_x = optim.lr_scheduler.ReduceLROnPlateau(optimizer_x, factor=0.1, patience=20, verbose=True)
+    optimizer_x = optim.Adam(model.parameters(), lr=1e-3) #setting weight_decay=1e-4 might avoid ill-conditioned weights
+    scheduler_x = optim.lr_scheduler.ReduceLROnPlateau(optimizer_x, factor=0.1, patience=20)
     early_stopper = EarlyStopper()
 
     # freeze encoder
@@ -137,15 +153,16 @@ def IVAE_init_wrapper(X, U, S, model, batch_size=256, mi_ivae=1000, cuda=True):
             optimizer_x.step()
             loss_total += loss_batch.item()
         loss_total /= len(data_loader)
+        l[1, it] = loss_total
         scheduler_x.step(loss_total)
         if it % 50 == 0:
             print(f'iVAE initialization - data reconstruction - iteration {it}; iVAE training loss: {loss_total:.3f}')
         if early_stopper.early_stop(loss_total):
             print(f'Early stopping triggered!')
             break
-    
+
     # activate encoder
     for param in model.g.parameters():
         param.requires_grad = True
 
-    return model
+    return model, l

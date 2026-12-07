@@ -6,11 +6,13 @@
     "configurations": [
         {
             "name": "Python: Current File",
-            "python": "python3",
+            "python": "/home/users/xli77/anaconda3/envs/misa/bin/python3",
             "type": "python",
             "request": "launch",
-            "program": "main.py",
-            "args": ["--data", "MAT", "--config", "sim-siva.yaml", "-f", "mmiva.mat", "-w", "W"],
+            // "args": ["--config", "img-diva.yaml", "--method", "diva", "--run", "runs/ieee_img", "--n_epoch", "10", "--lr_ivae", "0.001", "--ivae_max_iter_per_epoch", "22", "--lr_misa_init", "1e-04", "--lr_misa_target", "3e-05", "--lr_misa_decay", "25", "--misa_adam_betas", "0.98495-0.75", "--n_source", "10", "--n_segment", "22", "--n_obs_per_seg", "200", "--data_path", "neuroimaging_data/diva_tvt_seg22_2mgpca.mat", "--ivae_batch_size", "2907", "--misa_batch_size", "2907"],
+            "args": ["--config", "sim-diva.yaml", "--method", "diva", "--run", "runs/test", "--n_epoch", "1", "--n_layer", "2", "--lr_ivae", "0.001", "--ivae_max_iter_per_epoch", "10", "--n_source", "5", "--n_segment", "11", "--n_obs_per_seg", "250", "--ivae_batch_size", "250", "--misa_batch_size", "250", "--seed", "0"],
+            "program": "${workspaceFolder}/main.py",
+            // "program": "${workspaceFolder}/model/ivae/ivae_core.py",
             "console": "integratedTerminal",
             "justMyCode": true,
             "redirectOutput": true

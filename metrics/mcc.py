@@ -436,7 +436,7 @@ def mean_corr_coef(x, y, method='rdc'):
         raise ValueError('not a supported input type: {}'.format(type(x)))
 
 
-def mean_corr_coef_per_segment(x, y, u, method='rdc'):
+def mean_corr_coef_per_segment(x, y, u, method='rdc', sort=True):
     """
     A method to compute the mean correlation coefficient metric per segment.
 
@@ -451,6 +451,7 @@ def mean_corr_coef_per_segment(x, y, u, method='rdc'):
                     use Spearman's nonparametric rank correlation coefficient
                 'rdc':
                     use randomized dependence coefficient
+    :param sort: bool, optional
     :return: list
     """
     d = x.shape[1]
@@ -475,10 +476,15 @@ def mean_corr_coef_per_segment(x, y, u, method='rdc'):
             raise ValueError('not a valid method: {}'.format(method))
         cc_list.append(cc)
         cc_tot += cc
+
     # average vs maximum
     cc_avg = cc_tot/n_seg
-    cc_avg_sorted = cc_avg[linear_sum_assignment(-1 * cc_avg)]
-    score = [trim_mean(cc_avg_sorted, 0.25), np.mean(cc_avg_sorted), np.min(cc_avg_sorted)]
+    if sort:
+        cc_avg_sorted = cc_avg[linear_sum_assignment(-1 * cc_avg)]
+        score = [trim_mean(cc_avg_sorted, 0.25), np.mean(cc_avg_sorted), np.min(cc_avg_sorted)]
+    else:
+        cc_avg_diag = np.diag(cc_avg)
+        score = [trim_mean(cc_avg_diag, 0.25), np.mean(cc_avg_diag), np.min(cc_avg_diag)]
 
     return score, cc_list
 
